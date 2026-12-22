@@ -495,13 +495,13 @@ function loadPriceHistory() {
     .catch(function () { state.priceHistory = { items: {} }; return state.priceHistory; });
 }
 function resolveListing(id) {
-  // снимок краула → избранное ЦИАН (обогащение «сирот», которых нет в снимке)
-  return loadListingsFull().then(function (d) {
-    var found = findInListings(d, id);
-    if (found) return { listing: found, source: "snapshot" };
-    return loadFavorites().then(function (m) {
-      var fav = m && m[Number(id)];
-      return fav ? { listing: fav, source: "favorites" } : null;
+  // избранное ЦИАН (свежая карточка) → снимок краула; избранное обогащает «сирот»
+  return loadFavorites().then(function (m) {
+    var fav = m && m[Number(id)];
+    if (fav) return { listing: fav, source: "favorites" };
+    return loadListingsFull().then(function (d) {
+      var found = findInListings(d, id);
+      return found ? { listing: found, source: "snapshot" } : null;
     });
   });
 }
