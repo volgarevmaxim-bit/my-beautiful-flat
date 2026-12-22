@@ -98,6 +98,7 @@ a { color: var(--accent); }
 .badge { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; border: 1px solid transparent; }
 .badge.sold { background: #fdecea; color: #c0392b; border-color: #f5c6c0; }
 .badge.fresh { background: #e8f8f0; color: #1e7d46; border-color: #bfe8d0; }
+.badge.fav { background: #eef4ff; color: #2563eb; border-color: #cfdcf8; }
 .card-sec { margin-top: 14px; }
 .card-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
 .zone-line { font-size: 13px; padding: 3px 0; border-bottom: 1px dashed #eef0f2; }
@@ -201,6 +202,8 @@ var state = {
   mode: "car",                  // "car" | "pt"
   shortlist: null,              // {version:1, items:[...]}
   listingsFull: null,           // {snapshot_date, listings:[...]} — lazily loaded
+  favorites: null,              // map id -> listing из data/cian_favorites.json (избранное ЦИАН)
+  priceHistory: null,           // {captured_at, items:{id:{events:[...]}}} из data/price_history.json
   zones: { car: null, pt: null },
   schools: [],                  // selected==1 rows
   selectedId: null,             // id of open shortlist item (number)
@@ -472,6 +475,68 @@ function findInListings(d, id) {
   }
   return null;
 }
+function loadFavorites() {
+  if (state.favorites) return Promise.resolve(state.favorites);
+  return fetch("../data/cian_favorites.json")
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (d) {
+      var map = {};
+      ((d && d.items) || []).forEach(function (l) { if (l && l.id != null) map[Number(l.id)] = l; });
+      state.favorites = map;
+      return map;
+    })
+    .catch(function () { state.favorites = {}; return state.favorites; });
+}
+function loadPriceHistory() {
+  if (state.priceHistory) return Promise.resolve(state.priceHistory);
+  return fetch("../data/price_history.json")
+    .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(function (d) { state.priceHistory = d || { items: {} }; return state.priceHistory; })
+    .catch(function () { state.priceHistory = { items: {} }; return state.priceHistory; });
+}
+function resolveListing(id) {
+  // снимок краула → избранное ЦИАН (обогащение «сирот», которых нет в снимке)
+  return loadListingsFull().then(function (d) {
+    var found = findInListings(d, id);
+    if (found) return { listing: found, source: "snapshot" };
+    return loadFavorites().then(function (m) {
+      var fav = m && m[Number(id)];
+      return fav ? { listing: fav, source: "favorites" } : null;
+    });
+  });
+}
+function mergeFavoriteIntoListing(listing, fav) {
+  var changed = false;
+  // факты из свежей карточки избранного (цена и т.п.) — приоритетнее снимка ротации
+  ["price", "price_m2", "total_area", "rooms", "rooms_label", "floor", "floors_count",
+   "housing_type", "build_year", "lat", "lon", "url"].forEach(function (k) {
+    if (fav[k] != null && fav[k] !== "" && listing[k] !== fav[k]) { listing[k] = fav[k]; changed = true; }
+  });
+  ["address", "district", "description", "metro", "agent"].forEach(function (k) {
+    if (fav[k] != null && fav[k] !== "" && !listing[k]) { listing[k] = fav[k]; changed = true; }
+  });
+  if (listing.link_only) { delete listing.link_only; changed = true; }
+  if (!listing.from_favorites) { listing.from_favorites = true; changed = true; }
+  return changed;
+}
+function enrichShortlistFromFavorites() {
+  var map = state.favorites || {};
+  var changed = false;
+  state.shortlist.items.forEach(function (it) {
+    var fav = map[it.id];
+    if (!fav) return;
+    if (!it.listing) it.listing = { id: it.id };
+    if (mergeFavoriteIntoListing(it.listing, fav)) {
+      if (it.listing.id == null) it.listing.id = it.id;
+      if (fav.url) it.url = fav.url;
+      changed = true;
+    }
+  });
+  if (changed) {
+    saveShortlist();
+    renderCounter(); renderList(); renderMarkerLayer(); renderDetail();
+  }
+}
 
 /* ============================== map layers ============================== */
 /* ---- indicative radii (per mode & 20/40 threshold) ---- */
@@ -682,6 +747,7 @@ function listingFieldsHtml(l) {
   var badges = "";
   if (l.sold_since) badges += '<span class="badge sold">Снято</span>';
   if (l.is_new) badges += '<span class="badge fresh">Свежее</span>';
+  if (l.from_favorites) badges += '<span class="badge fav">Избранное ЦИАН</span>';
   var rooms = l.rooms_label || (l.rooms != null ? l.rooms + " комн." : "—");
   return '<div class="dl">' +
     "<dt>Цена</dt><dd class='price'>" + esc(fmtMln(l.price)) + "</dd>" +
@@ -697,6 +763,27 @@ function listingFieldsHtml(l) {
     (badges ? '<div class="badges">' + badges + "</div>" : "");
 }
 
+function fmtRub(v) {
+  if (v == null) return "—";
+  return String(Math.round(Math.abs(Number(v)))).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0") + " ₽";
+}
+function priceHistoryHtml(id) {
+  var ph = state.priceHistory && state.priceHistory.items && state.priceHistory.items[String(id)];
+  if (!ph || !ph.events || !ph.events.length) return "";
+  var rows = ph.events.map(function (ev) {
+    var diff = "";
+    if (ev.diff) {
+      var down = ev.diff < 0;
+      diff = " <span style='color:" + (down ? "#1e7d46" : "#c0392b") + ";white-space:nowrap'>" +
+        (down ? "↓" : "↑") + " " + esc(fmtRub(ev.diff)) + "</span>";
+    }
+    return '<div class="zone-line">' + esc(ev.date_text || ev.date || "") + " — " + esc(fmtMln(ev.price)) + diff + "</div>";
+  }).join("");
+  var upd = (state.priceHistory && state.priceHistory.captured_at) ? String(state.priceHistory.captured_at).slice(0, 10) : "";
+  return '<div class="card-sec"><h3>История цены (ЦИАН)</h3>' + rows +
+    '<div class="disclaimer">По данным карточки ЦИАН' + (upd ? " · обновлено " + esc(upd) : "") + "</div></div>";
+}
+
 function renderDetail() {
   var el = document.getElementById("detail");
   var it = state.selectedId != null ? findItem(state.selectedId) : null;
@@ -706,6 +793,7 @@ function renderDetail() {
     var l = state.preview;
     el.innerHTML = "<h2 style='margin:0 0 8px'>Вариант</h2>" +
       listingFieldsHtml(l) +
+      priceHistoryHtml(l.id) +
       '<div class="btn-row">' +
       '<button class="btn primary" id="btnKeep">Оставить в шорт-листе</button>' +
       '<button class="btn" id="btnNo">Смотрел, не нравится</button>' +
@@ -759,6 +847,7 @@ function renderDetail() {
     "<h2 style='margin:0 0 8px'>" + esc(title) + "</h2>" +
     linkOnlyNotice +
     listingFieldsHtml(ll) +
+    priceHistoryHtml(it.id) +
     '<div class="card-sec"><h3>Статус</h3>' +
     '<div class="field-row"><label>Статус</label><select id="statusSelect">' + stOptions + "</select></div>" +
     "</div>" +
@@ -976,17 +1065,16 @@ function submitUrlForm(e) {
   if (existing) {
     selectItem(id, true);
     if (isLinkOnly(existing.listing)) {
-      // ссылка уже сохранена без данных — пробуем обогатить данными из снимка
-      loadListingsFull().then(function (d) {
-        var found = findInListings(d, id);
-        if (found) {
-          existing.listing = found;
-          if (found.url) existing.url = found.url;
+      // ссылка уже сохранена без данных — пробуем обогатить из снимка/избранного ЦИАН
+      resolveListing(id).then(function (res) {
+        if (res) {
+          existing.listing = res.listing;
+          if (res.listing.url) existing.url = res.listing.url;
           saveShortlist();
           renderList(); renderMarkerLayer(); renderDetail();
-          toast("Ссылка дополнена данными из снимка", "ok");
+          toast(res.source === "favorites" ? "Ссылка дополнена данными из избранного ЦИАН" : "Ссылка дополнена данными из снимка", "ok");
         } else {
-          toast("Уже в шорт-листе (данных в снимке нет)");
+          toast("Уже в шорт-листе (данных в снимке и избранном нет)");
         }
       });
     } else {
@@ -996,20 +1084,21 @@ function submitUrlForm(e) {
     return;
   }
 
-  loadListingsFull().then(function (d) {
-    var found = findInListings(d, id);
+  resolveListing(id).then(function (res) {
     var item;
-    if (found) {
+    if (res) {
+      var found = res.listing;
       item = addItem(found, { url: found.url || canonical });
       renderCounter(); renderList(); renderMarkerLayer();
       selectItem(item.id, true);
-      toast("Добавлено из снимка: " + (found.address || ("Циан #" + id)), "ok");
+      toast((res.source === "favorites" ? "Добавлено из избранного ЦИАН: " : "Добавлено из снимка: ") +
+        (found.address || ("Циан #" + id)), "ok");
     } else {
       // вне снапшота — сохраняем только ссылку, без выдуманных полей/координат
       item = addItem({ id: id, url: canonical, link_only: true }, { url: canonical });
       renderCounter(); renderList(); renderMarkerLayer();
       selectItem(item.id, false);
-      toast("Сохранена ссылка (в снимке данных нет)", "ok");
+      toast("Сохранена ссылка (в снимке и избранном данных нет)", "ok");
     }
   });
   input.value = "";
@@ -1024,12 +1113,8 @@ function handleHash() {
   if (existing) { selectItem(id, true); return; }
   state.preview = null;
   renderDetail();
-  loadListingsFull().then(function (d) {
-    if (!d || !Array.isArray(d.listings)) { showCidNotFound(id); return; }
-    var found = null;
-    for (var i = 0; i < d.listings.length; i++) {
-      if (Number(d.listings[i].id) === id) { found = d.listings[i]; break; }
-    }
+  resolveListing(id).then(function (res) {
+    var found = res && res.listing;
     if (found) {
       state.preview = found;
       renderDetail();
@@ -1044,7 +1129,7 @@ function handleHash() {
 function showCidNotFound(id) {
   var el = document.getElementById("detail");
   el.innerHTML = '<div class="empty"><div class="big">Вариант не найден</div>' +
-    "Вариант #" + esc(id) + " не найден в текущем снимке (снят с публикации или вне выборки).</div>";
+    "Вариант #" + esc(id) + " не найден в текущем снимке и в избранном ЦИАН (снят с публикации или вне выборки).</div>";
 }
 
 /* ============================== wiring ============================== */
@@ -1083,6 +1168,8 @@ function init() {
   renderList();
   renderMarkerLayer();
   renderDetail();
+  loadFavorites().then(enrichShortlistFromFavorites);
+  loadPriceHistory().then(function () { renderDetail(); });
   handleHash();
 }
 
@@ -1098,7 +1185,9 @@ window.__mbflat = {
   computeRadii: computeRadii, renderRadiusLayer: renderRadiusLayer,
   renderPreviewLayer: renderPreviewLayer, currentPoint: currentPoint,
   parseCianUrl: parseCianUrl, submitUrlForm: submitUrlForm,
-  toggleStatusWithUndo: toggleStatusWithUndo, findInListings: findInListings
+  toggleStatusWithUndo: toggleStatusWithUndo, findInListings: findInListings,
+  loadFavorites: loadFavorites, loadPriceHistory: loadPriceHistory,
+  resolveListing: resolveListing, enrichShortlistFromFavorites: enrichShortlistFromFavorites
 };
 </script>
 </body>
