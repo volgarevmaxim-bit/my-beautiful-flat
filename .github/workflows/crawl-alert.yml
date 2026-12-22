@@ -1,0 +1,33 @@
+name: crawl-alert
+
+# Релей алертов краула в Telegram: локальный cron (Hermes) на домашнем ПК не
+# достаёт api.telegram.org без VPN, поэтому шлёт сюда `gh workflow run crawl-alert.yml
+# -f text="..."`, а раннер Actions (у него Telegram доступен) отправляет сообщение.
+# Запускается ТОЛЬКО вручную (workflow_dispatch) — на пуш/расписание не реагирует.
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: "Текст алерта"
+        required: true
+      chat_id:
+        description: "Telegram chat_id (по умолчанию ЛС владельца)"
+        required: false
+        default: "8995769780"
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: send alert
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ALERT_TEXT: ${{ inputs.text }}
+          ALERT_CHAT_ID: ${{ inputs.chat_id }}
+        run: python scripts/crawl_alert.py
