@@ -654,12 +654,12 @@ function renderRadiusLayer() {
 }
 
 function fitToPoint(lat, lon, withRadius) {
-  var radii = state.zoneRadii && state.zoneRadii[state.mode];
-  var r40 = radii ? radii[40] : null;
-  var size = (withRadius && r40) ? r40 * 2 : 2500;
+  // при выборе объекта — крупно (пара кварталов вокруг дома), превью — чуть шире.
+  // (раньше с withRadius фит считался по радиусу 40 мин ~29 км → зум 8, «вся Москва»)
+  var size = withRadius ? 700 : 1400;
   var maxZoom = withRadius ? 15 : 14;
   map.whenReady(function () {
-    map.fitBounds(L.latLng(lat, lon).toBounds(size), { padding: [30, 30], maxZoom: maxZoom, animate: false });
+    map.fitBounds(L.latLng(lat, lon).toBounds(size), { padding: [20, 20], maxZoom: maxZoom, animate: false });
   });
 }
 function renderSchoolLayer() {
