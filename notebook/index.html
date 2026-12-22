@@ -59,30 +59,6 @@ a { color: var(--accent); }
 #mapWrap { flex: 1 1 auto; position: relative; min-width: 0; }
 #map { position: absolute; inset: 0; background: #e9ecef; }
 
-/* layer control — sibling of #map, NOT its child (L.map wipes #map children) */
-#mapControls {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 1000;
-  background: rgba(255,255,255,0.96);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-  max-width: 240px;
-}
-#mapControls .ctl-title { font-size: 11px; color: var(--muted); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .04em; }
-.seg { display: flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-bottom: 8px; }
-.seg button {
-  flex: 1; border: 0; background: transparent; padding: 4px 10px; cursor: pointer;
-  font-size: 12px; color: var(--muted);
-}
-.seg button.active { background: var(--accent); color: #fff; }
-.ctl-row { display: flex; align-items: center; gap: 6px; font-size: 12.5px; padding: 1px 0; cursor: pointer; }
-.ctl-row input { cursor: pointer; }
-.ctl-note { font-size: 10.5px; color: var(--muted); line-height: 1.4; margin-top: 4px; }
-
 /* ---- sidebar ---- */
 #sidebar {
   flex: 0 0 380px;
@@ -176,16 +152,6 @@ textarea#noteInput {
 <main id="main">
   <div id="mapWrap">
     <div id="map"></div>
-    <div id="mapControls">
-      <div class="ctl-title">Режим доступности</div>
-      <div class="seg">
-        <button id="modeCar" class="active" type="button">Авто</button>
-        <button id="modePt" type="button">ОТ</button>
-      </div>
-      <div class="ctl-note">Радиусы — приблизительные: 20 мин — зелёный, 40 мин — янтарный; точный список школ — в карточке.</div>
-      <label class="ctl-row"><input type="checkbox" id="chkSchools" checked> Школы</label>
-      <label class="ctl-row"><input type="checkbox" id="chkMarkers" checked> Шорт-лист</label>
-    </div>
   </div>
   <aside id="sidebar">
     <div id="listPanel">
@@ -712,24 +678,6 @@ function selectItem(id, focusMap) {
   }
 }
 
-function zoneBlockHtml(lat, lon) {
-  var html = '<div class="card-sec"><h3>Доступность школ (' + (state.mode === "car" ? "авто" : "ОТ") + ")</h3>";
-  if (lat == null || lon == null) {
-    html += '<div class="muted">Нет координат — зоны недоступны.</div></div>';
-    return html;
-  }
-  var hits = zonesHits(lat, lon);
-  if (!hits.length) {
-    html += '<div class="muted">Вне расчётных зон.</div>';
-  } else {
-    hits.forEach(function (h) {
-      html += '<div class="zone-line">' + esc(h.name) + " — от " + h.min + " мин (" + (state.mode === "car" ? "авто" : "ОТ") + ")</div>";
-    });
-  }
-  html += '<div class="disclaimer">' + esc(DISCLAIMER) + "</div></div>";
-  return html;
-}
-
 function listingFieldsHtml(l) {
   var badges = "";
   if (l.sold_since) badges += '<span class="badge sold">Снято</span>';
@@ -758,7 +706,6 @@ function renderDetail() {
     var l = state.preview;
     el.innerHTML = "<h2 style='margin:0 0 8px'>Вариант</h2>" +
       listingFieldsHtml(l) +
-      zoneBlockHtml(l.lat, l.lon) +
       '<div class="btn-row">' +
       '<button class="btn primary" id="btnKeep">Оставить в шорт-листе</button>' +
       '<button class="btn" id="btnNo">Смотрел, не нравится</button>' +
@@ -812,7 +759,6 @@ function renderDetail() {
     "<h2 style='margin:0 0 8px'>" + esc(title) + "</h2>" +
     linkOnlyNotice +
     listingFieldsHtml(ll) +
-    zoneBlockHtml(ll.lat, ll.lon) +
     '<div class="card-sec"><h3>Статус</h3>' +
     '<div class="field-row"><label>Статус</label><select id="statusSelect">' + stOptions + "</select></div>" +
     "</div>" +
@@ -1109,8 +1055,6 @@ document.getElementById("importInput").onchange = function (e) {
   if (f) doImportFile(f);
   e.target.value = "";
 };
-document.getElementById("modeCar").onclick = function () { setMode("car"); };
-document.getElementById("modePt").onclick = function () { setMode("pt"); };
 document.getElementById("urlForm").addEventListener("submit", submitUrlForm);
 window.addEventListener("storage", function (e) {
   // другой вкладкой (дашборд/блокнот) обновлён шорт-лист — перечитать и перерисовать
@@ -1118,23 +1062,6 @@ window.addEventListener("storage", function (e) {
   state.shortlist = loadShortlist();
   renderCounter(); renderList(); renderMarkerLayer(); renderDetail();
 });
-document.getElementById("chkSchools").onchange = function (e) {
-  if (!layerSchools) return;
-  if (e.target.checked) layerSchools.addTo(map); else map.removeLayer(layerSchools);
-};
-document.getElementById("chkMarkers").onchange = function (e) {
-  if (!layerMarkers) return;
-  if (e.target.checked) layerMarkers.addTo(map); else map.removeLayer(layerMarkers);
-};
-
-function setMode(m) {
-  state.mode = m;
-  document.getElementById("modeCar").classList.toggle("active", m === "car");
-  document.getElementById("modePt").classList.toggle("active", m === "pt");
-  renderRadiusLayer();
-  renderDetail(); // refresh zone block in open card
-}
-
 /* ============================== init ============================== */
 function init() {
   state.shortlist = loadShortlist();
